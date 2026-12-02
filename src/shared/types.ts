@@ -25,6 +25,17 @@ export interface AdminState {
   pending: PendingInvite[];
 }
 
+/** An app connected over MCP (an OAuth grant), as "Use with Claude" lists it. */
+export interface Connection {
+  id: string;
+  /** The name the app registered with ("Claude", "Claude Code"…), if any. */
+  name: string | null;
+  /** Where it sends people back to: "claude.ai", "localhost" for a CLI. */
+  host: string | null;
+  connected_at: number;
+  last_used_at: number;
+}
+
 export interface LedgerSummary {
   id: string;
   person_a: string;

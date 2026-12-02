@@ -1,6 +1,7 @@
 import type {
   AdminState,
   ApiEntry,
+  Connection,
   ApiItem,
   ApiReceipt,
   LedgerDetail,
@@ -223,4 +224,8 @@ export const api = {
     request<{ email: string }>("/api/admin/invites", { method: "POST", body: JSON.stringify({ email }) }),
   removeInvite: (email: string) =>
     request<void>(`/api/admin/invites/${encodeURIComponent(email)}`, { method: "DELETE" }),
+
+  // ---- Claude (MCP connections) ------------------------------------------
+  connections: () => request<{ connections: Connection[] }>("/api/connections"),
+  disconnect: (id: string) => request<void>(`/api/connections/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };

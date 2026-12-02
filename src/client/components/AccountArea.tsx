@@ -1,10 +1,12 @@
 // The account area under the receipt tear at the bottom of "Your ledgers":
-// an identity row (name + your color), the owner-only settings row, and the
-// quiet centered footer "About Tally · Sign out". Shared by the phone picker
+// an identity row (name + your color), "Use with Claude" (opens its modal),
+// the owner-only settings row, and the quiet centered footer
+// "About Tally · Sign out". Shared by the phone picker
 // and the desktop rail (compact) so the two can't drift.
 
 import { useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import { ClaudeModal, ConnectorGlyph } from "./ClaudeModal";
 import { ARCHIVO, INK, MUTED_1, MUTED_3, MUTED_4, MUTED_6, type Colors } from "../theme";
 
 export interface AccountAreaProps {
@@ -20,12 +22,15 @@ export interface AccountAreaProps {
 
 function Row({
   dot,
+  icon,
   title,
   subtitle,
   compact,
   onClick,
 }: {
-  dot: string;
+  dot?: string;
+  /** Shown in place of the color dot. */
+  icon?: ReactNode;
   title: string;
   subtitle: string;
   compact?: boolean;
@@ -47,7 +52,7 @@ function Row({
         textAlign: "left",
       }}
     >
-      <span style={{ width: 11, height: 11, borderRadius: "50%", flex: "none", background: dot }} />
+      {icon ?? <span style={{ width: 11, height: 11, borderRadius: "50%", flex: "none", background: dot }} />}
       <span style={{ flex: 1, minWidth: 0, display: "block" }}>
         <span style={{ display: "block", font: `600 ${compact ? 14 : 15}px ${ARCHIVO}`, color: INK }}>{title}</span>
         <span style={{ display: "block", marginTop: compact ? 2 : 3, font: `400 ${compact ? 11 : 12}px ${ARCHIVO}`, color: MUTED_3 }}>
@@ -61,6 +66,7 @@ function Row({
 
 export function AccountArea({ colors: C, displayName, isAdmin, compact, onEditPrefs, onOwnerSettings, onSignOut }: AccountAreaProps) {
   const [signedOut, setSignedOut] = useState(false);
+  const [claudeOpen, setClaudeOpen] = useState(false);
   const quiet: CSSProperties = {
     border: 0,
     background: "transparent",
@@ -82,6 +88,19 @@ export function AccountArea({ colors: C, displayName, isAdmin, compact, onEditPr
       }}
     >
       <Row dot={C.me} title={displayName} subtitle="Your name and color" compact={compact} onClick={onEditPrefs} />
+      <Row
+        icon={
+          // Same 11px footprint as the dots, so the titles line up.
+          <span style={{ width: 11, flex: "none", display: "flex", justifyContent: "center" }}>
+            <ConnectorGlyph size={compact ? 14 : 15} color={INK} />
+          </span>
+        }
+        title="Use with Claude"
+        subtitle="Add entries by asking Claude"
+        compact={compact}
+        onClick={() => setClaudeOpen(true)}
+      />
+      {claudeOpen && <ClaudeModal colors={C} onClose={() => setClaudeOpen(false)} />}
       {isAdmin && (
         <Row dot={INK} title="Owner settings" subtitle="Who can sign in · invites" compact={compact} onClick={onOwnerSettings} />
       )}

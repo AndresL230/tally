@@ -6,6 +6,9 @@ import { registerMutations } from "./mutations";
 import { registerReceipts } from "./receipts";
 import { registerPrefs } from "./prefs";
 import { isAdmin, registerAdmin } from "./admin";
+import { registerOAuth } from "./oauth";
+import { registerMcp } from "./mcp";
+import { registerConnections } from "./connections";
 
 const app = new Hono<AppContext>();
 
@@ -22,10 +25,17 @@ app.use("/api/*", sameOriginOnly);
 registerAuth(app);
 app.use("/api/*", requireUser);
 
+// The MCP endpoint and the OAuth server that issues its tokens. Neither
+// lives under /api/*: they authenticate with bearer tokens / PKCE, not the
+// session cookie (the consent page reads the cookie itself).
+registerOAuth(app);
+registerMcp(app);
+
 registerMutations(app);
 registerReceipts(app);
 registerPrefs(app);
 registerAdmin(app);
+registerConnections(app);
 
 app.get("/api/me", async (c) => {
   const email = c.get("email");

@@ -98,6 +98,72 @@ There are no passwords and no third-party identity provider.
 In the app, "New ledger" → enter their email. That's it — they get an
 invite email and can sign in.
 
+## Connecting Claude (MCP)
+
+Tally is also a remote [MCP](https://modelcontextprotocol.io) server, so
+Claude can read and write a person's ledgers for them: "what does Sam owe
+me?", "add $42.50 at Trader Joe's, I paid, split evenly", "we settled up".
+
+- **claude.ai**: Settings → Connectors → Add custom connector, URL
+  `https://tally.andresl.dev/mcp`. Leave the OAuth client fields empty.
+- **Claude Code**:
+
+  ```sh
+  claude mcp add --transport http tally https://tally.andresl.dev/mcp
+  ```
+
+  then run `/mcp` inside Claude Code and pick tally to sign in.
+
+In the app, **Use with Claude** (under your name, in the account area of
+"Your ledgers" or the desktop rail) opens a modal with the URL and the
+Claude Code command to copy, and the apps you've connected, each with a
+Disconnect (`GET`/`DELETE /api/connections`, session only).
+
+Either way the browser opens Tally: sign in with the usual email code, and
+press Allow on the consent page. Who can connect follows the sign-in rules
+above (invite-only unless sign-up is open).
+
+**What it can do** — read ledgers and add entries, nothing else:
+
+- `list_ledgers`, `get_ledger`: who each ledger is with, the balance, and
+  the entries (itemized receipts list their items).
+- `add_expense`: description, total, who paid, the split (even, the other
+  person's percent, or their exact share), date and note — the same fields
+  as the app's manual entry.
+- `settle_up`: amount (defaults to the whole balance), who paid, date.
+
+Editing or voiding entries, starting ledgers (which emails a stranger),
+receipt uploads, profile and owner settings stay in the app. That's
+enforced, not just left out of the tool list: in-process MCP requests may
+reach only `GET /api/ledgers`, `GET /api/ledgers/:id`, and `POST` to a
+ledger's `expenses` and `settlements` (`DELEGATED_ROUTES` in `auth.ts`).
+Claude can still read a receipt itself and post it with an exact split.
+
+**How it's built**:
+
+- `src/worker/mcp.ts` — the `/mcp` endpoint: Streamable HTTP, stateless,
+  JSON responses (no SSE). Each tool dispatches in-process into the same
+  `/api/*` routes the app uses, as the token's owner (`actingAs` in
+  `auth.ts`, a WeakMap keyed by the Request object, so nothing a client
+  sends can claim it). All validation, idempotency and money rules are
+  therefore the app's own.
+- `src/worker/oauth.ts` — Tally is its own OAuth 2.1 authorization server:
+  discovery metadata (RFC 9728 / 8414), dynamic client registration
+  (public clients, https or loopback redirect URIs, 50/hour), PKCE S256
+  required, 2-minute single-use codes, 1-hour access tokens, 90-day
+  refresh tokens rotated on every use (replaying an old one revokes the
+  whole grant), and `/oauth/revoke`. Each approval is a row in
+  `oauth_grants`; a token only works while its grant exists, which is what
+  Disconnect deletes. Codes and tokens are stored as
+  sha256, like sessions (`migrations/0006_oauth.sql`).
+- The consent page needs a session; without one it sends the visitor to
+  `/login?next=…`, and the client returns there after sign-in (only
+  `/oauth/authorize` is honoured as a `next`).
+- Bearer tokens open `/mcp` only, not `/api/*`. Closing sign-up revokes
+  strangers' tokens along with their sessions.
+- Deploying it the first time needs the new tables: `npm run migrate:remote`
+  (applies `0006_oauth.sql`) before `npm run deploy`.
+
 ## PWA
 
 The client ships a manifest + icons and installs to the home screen
@@ -111,7 +177,8 @@ When the session expires inside the installed app, the client navigates to
 
 ```
 migrations/   D1 schema (append-only ledger; view + window fn for balances)
-src/worker/   Hono app: session middleware, auth/admin routes, D1 queries, mail
+src/worker/   Hono app: session middleware, auth/admin routes, D1 queries, mail,
+              the MCP endpoint and its OAuth server
 src/client/   React app ported from the mockup
 src/shared/   Types, money math, canonical<->viewer translation, formatting
 test/         Integration (real workerd/D1) + unit/property tests

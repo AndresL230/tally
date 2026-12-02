@@ -98,6 +98,56 @@ There are no passwords and no third-party identity provider.
 In the app, "New ledger" → enter their email. That's it — they get an
 invite email and can sign in.
 
+## Connecting Claude (MCP)
+
+Tally is also a remote [MCP](https://modelcontextprotocol.io) server, so
+Claude can read and write a person's ledgers for them: "what does Sam owe
+me?", "add $42.50 at Trader Joe's, I paid, split evenly", "we settled up".
+
+- **claude.ai**: Settings → Connectors → Add custom connector, URL
+  `https://tally.andresl.dev/mcp`. Leave the OAuth client fields empty.
+- **Claude Code**:
+
+  ```sh
+  claude mcp add --transport http tally https://tally.andresl.dev/mcp
+  ```
+
+  then run `/mcp` inside Claude Code and pick tally to sign in.
+
+Either way the browser opens Tally: sign in with the usual email code, and
+press Allow on the consent page. Who can connect follows the sign-in rules
+above (invite-only unless sign-up is open).
+
+**Tools**: `list_ledgers`, `get_ledger`, `add_expense` (even / percent /
+exact-amount split), `settle_up` (defaults to the whole balance),
+`void_entry` / `restore_entry`, `update_entry` (who paid, date), and
+`create_ledger` (emails the friend an invite). Receipt scanning stays in
+the app; Claude can read a receipt itself and post the result with an
+exact-amount split.
+
+**How it's built**:
+
+- `src/worker/mcp.ts` — the `/mcp` endpoint: Streamable HTTP, stateless,
+  JSON responses (no SSE). Each tool dispatches in-process into the same
+  `/api/*` routes the app uses, as the token's owner (`actingAs` in
+  `auth.ts`, a WeakMap keyed by the Request object, so nothing a client
+  sends can claim it). All validation, idempotency and money rules are
+  therefore the app's own.
+- `src/worker/oauth.ts` — Tally is its own OAuth 2.1 authorization server:
+  discovery metadata (RFC 9728 / 8414), dynamic client registration
+  (public clients, https or loopback redirect URIs, 50/hour), PKCE S256
+  required, 2-minute single-use codes, 1-hour access tokens, 90-day
+  refresh tokens rotated on every use (replaying an old one revokes the
+  whole grant), and `/oauth/revoke`. Codes and tokens are stored as
+  sha256, like sessions (`migrations/0006_oauth.sql`).
+- The consent page needs a session; without one it sends the visitor to
+  `/login?next=…`, and the client returns there after sign-in (only
+  `/oauth/authorize` is honoured as a `next`).
+- Bearer tokens open `/mcp` only, not `/api/*`. Closing sign-up revokes
+  strangers' tokens along with their sessions.
+- Deploying it the first time needs the new tables: `npm run migrate:remote`
+  (applies `0006_oauth.sql`) before `npm run deploy`.
+
 ## PWA
 
 The client ships a manifest + icons and installs to the home screen
@@ -111,7 +161,8 @@ When the session expires inside the installed app, the client navigates to
 
 ```
 migrations/   D1 schema (append-only ledger; view + window fn for balances)
-src/worker/   Hono app: session middleware, auth/admin routes, D1 queries, mail
+src/worker/   Hono app: session middleware, auth/admin routes, D1 queries, mail,
+              the MCP endpoint and its OAuth server
 src/client/   React app ported from the mockup
 src/shared/   Types, money math, canonical<->viewer translation, formatting
 test/         Integration (real workerd/D1) + unit/property tests

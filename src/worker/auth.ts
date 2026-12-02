@@ -59,8 +59,26 @@ export const sameOriginOnly: MiddlewareHandler<AppContext> = async (c, next) => 
   await next();
 };
 
+// Requests the MCP endpoint dispatches into this app on behalf of a person
+// whose OAuth token it has already checked (src/worker/mcp.ts). Keyed by the
+// Request object itself, so it exists only in-process: nothing a client can
+// send — no header, no cookie — puts a request in here.
+const delegated = new WeakMap<Request, string>();
+
+/** Mark an in-process request as acting for `email`. */
+export function actingAs(request: Request, email: string): Request {
+  delegated.set(request, email);
+  return request;
+}
+
 /** Hono middleware: 401 unless the request carries a live session. */
 export const requireUser: MiddlewareHandler<AppContext> = async (c, next) => {
+  const onBehalfOf = delegated.get(c.req.raw);
+  if (onBehalfOf) {
+    c.set("email", onBehalfOf);
+    await next();
+    return;
+  }
   const token = tokenFrom(c.req.raw);
   const row = token ? await findSession(c.env.DB, token) : null;
   if (!token || !row) return c.json({ error: "unauthenticated" }, 401);

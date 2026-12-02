@@ -42,14 +42,17 @@ export function registerAdmin(app: Hono<AppContext>): void {
       // Closing the door means closing it: strangers who signed in while
       // sign-up was open lose their sessions, so open mode is reversible.
       // Anyone with a ledger or an invite keeps theirs, and so does the owner.
-      await c.env.DB.prepare(
-        `DELETE FROM sessions
-         WHERE lower(email) != lower(?1)
-           AND NOT EXISTS (SELECT 1 FROM ledgers l WHERE l.person_a = sessions.email OR l.person_b = sessions.email)
-           AND NOT EXISTS (SELECT 1 FROM invites i WHERE i.email = sessions.email)`,
-      )
-        .bind(c.env.ADMIN_EMAIL ?? "")
-        .run();
+      // The same goes for apps they connected over MCP (OAuth tokens).
+      await c.env.DB.batch(
+        ["sessions", "oauth_tokens"].map((table) =>
+          c.env.DB.prepare(
+            `DELETE FROM ${table}
+             WHERE lower(email) != lower(?1)
+               AND NOT EXISTS (SELECT 1 FROM ledgers l WHERE l.person_a = ${table}.email OR l.person_b = ${table}.email)
+               AND NOT EXISTS (SELECT 1 FROM invites i WHERE i.email = ${table}.email)`,
+          ).bind(c.env.ADMIN_EMAIL ?? ""),
+        ),
+      );
     }
     return c.json({ signup_mode: body.mode });
   });

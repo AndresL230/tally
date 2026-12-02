@@ -178,6 +178,14 @@ export default function App() {
       <SignInScreen
         desktop={isDesktop}
         onSignedIn={() => {
+          // Signing in to approve an MCP client (Claude): go back to its
+          // consent page. Only that one path is honoured, so ?next= can't
+          // be used to bounce a fresh sign-in somewhere else.
+          const next = new URLSearchParams(window.location.search).get("next");
+          if (next?.startsWith("/oauth/authorize?")) {
+            window.location.assign(next);
+            return;
+          }
           // The URL was /login; the app lives at /. Then boot again in place.
           window.history.replaceState(null, "", "/");
           void load();

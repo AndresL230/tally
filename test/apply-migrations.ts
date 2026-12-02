@@ -22,5 +22,8 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM auth_codes"),
     env.DB.prepare("DELETE FROM sessions"),
     env.DB.prepare("DELETE FROM settings"),
+    env.DB.prepare("DELETE FROM oauth_tokens"),
+    env.DB.prepare("DELETE FROM oauth_codes"),
+    env.DB.prepare("DELETE FROM oauth_clients"),
   ]);
 });

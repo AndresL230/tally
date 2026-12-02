@@ -44,7 +44,7 @@ export function registerAdmin(app: Hono<AppContext>): void {
       // Anyone with a ledger or an invite keeps theirs, and so does the owner.
       // The same goes for apps they connected over MCP (OAuth tokens).
       await c.env.DB.batch(
-        ["sessions", "oauth_tokens"].map((table) =>
+        ["sessions", "oauth_tokens", "oauth_grants"].map((table) =>
           c.env.DB.prepare(
             `DELETE FROM ${table}
              WHERE lower(email) != lower(?1)

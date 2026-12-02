@@ -149,12 +149,15 @@ interface TokenPair {
   scope: string;
 }
 
+/** Mint an access + refresh pair under a grant; `newGrant` creates the
+ *  grant row first (a code exchange), a refresh reuses the existing one. */
 async function issueTokens(
   db: D1Database,
   grantId: string,
   clientId: string,
   email: string,
   now: number,
+  newGrant = false,
 ): Promise<TokenPair> {
   const access = ACCESS_PREFIX + randomToken();
   const refresh = REFRESH_PREFIX + randomToken();
@@ -163,6 +166,20 @@ async function issueTokens(
   await db.batch([
     // Housekeeping: dead tokens go whenever new ones are minted.
     db.prepare("DELETE FROM oauth_tokens WHERE expires_at <= ?1").bind(now),
+    // ...and so do grants left with no tokens at all (their last refresh
+    // token ran out). Before the inserts, so a new grant can't be swept.
+    db.prepare(
+      "DELETE FROM oauth_grants WHERE NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.grant_id = oauth_grants.id)",
+    ),
+    ...(newGrant
+      ? [
+          db
+            .prepare(
+              "INSERT INTO oauth_grants (id, client_id, email, created_at, last_used_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+            )
+            .bind(grantId, clientId, email, now),
+        ]
+      : []),
     db.prepare(insert).bind(await sha256Hex(access), "access", grantId, clientId, email, now, now + ACCESS_TTL_MS),
     db.prepare(insert).bind(await sha256Hex(refresh), "refresh", grantId, clientId, email, now, now + REFRESH_TTL_MS),
   ]);
@@ -175,11 +192,19 @@ async function issueTokens(
   };
 }
 
-async function revokeGrant(db: D1Database, grantId: string): Promise<void> {
-  await db.prepare("DELETE FROM oauth_tokens WHERE grant_id = ?1").bind(grantId).run();
+/** End a connection: the grant and every token minted under it. */
+export async function revokeGrant(db: D1Database, grantId: string): Promise<void> {
+  await db.batch([
+    db.prepare("DELETE FROM oauth_tokens WHERE grant_id = ?1").bind(grantId),
+    db.prepare("DELETE FROM oauth_grants WHERE id = ?1").bind(grantId),
+  ]);
 }
 
-/** The email a live access token acts as, or null. */
+const TOUCH_GRANT_EVERY_MS = HOUR_MS;
+
+/** The email a live access token acts as, or null. The grant must still
+ *  exist (Disconnect deletes it), and its last_used_at is refreshed at most
+ *  hourly so normal use stays one read. */
 export async function emailForAccessToken(
   db: D1Database,
   token: string,
@@ -187,10 +212,18 @@ export async function emailForAccessToken(
 ): Promise<string | null> {
   if (!token.startsWith(ACCESS_PREFIX) || token.length > 100) return null;
   const row = await db
-    .prepare("SELECT email FROM oauth_tokens WHERE id = ?1 AND kind = 'access' AND expires_at > ?2")
+    .prepare(
+      `SELECT t.email, g.id AS grant_id, g.last_used_at FROM oauth_tokens t
+       JOIN oauth_grants g ON g.id = t.grant_id
+       WHERE t.id = ?1 AND t.kind = 'access' AND t.expires_at > ?2`,
+    )
     .bind(await sha256Hex(token), now)
-    .first<{ email: string }>();
-  return row?.email ?? null;
+    .first<{ email: string; grant_id: string; last_used_at: number }>();
+  if (!row) return null;
+  if (now - row.last_used_at >= TOUCH_GRANT_EVERY_MS) {
+    await db.prepare("UPDATE oauth_grants SET last_used_at = ?2 WHERE id = ?1").bind(row.grant_id, now).run();
+  }
+  return row.email;
 }
 
 /** The bearer token on a request, if it has one. */
@@ -352,7 +385,7 @@ function consentPage(c: Context<AppContext>, req: AuthRequest, email: string, pa
   <li>see your ledgers, balances and entries</li>
   <li>add expenses and settle-ups to them</li>
 </ul>
-<p>It can't change, void or delete entries, or start new ledgers.</p>
+<p>It can't change, void or delete entries, or start new ledgers. You can disconnect it any time in Tally, under Use with Claude.</p>
 <p>You'll be sent back to <span class="mono">${esc(dest.host)}</span>.</p>
 <form method="post" action="/oauth/authorize">
   ${hidden}
@@ -609,7 +642,7 @@ export function registerOAuth(app: Hono<AppContext>): void {
         if ((await s256(verifier)) !== row.code_challenge) {
           throw new OAuthError("invalid_grant", "code_verifier does not match");
         }
-        const tokens = await issueTokens(db, crypto.randomUUID(), row.client_id, row.email, now);
+        const tokens = await issueTokens(db, crypto.randomUUID(), row.client_id, row.email, now, true);
         return c.json(tokens, 200, { "Cache-Control": "no-store" });
       }
 

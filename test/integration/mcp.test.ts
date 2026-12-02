@@ -10,7 +10,7 @@ import { ALEX, JORDAN, OUTSIDER, SAM, insertExpense, insertLedger } from "../hel
 import { installMailPatch, outbox, removeMailPatch } from "../helpers/mail";
 import { REGISTRATIONS_PER_HOUR } from "../../src/worker/oauth";
 import { actingAs } from "../../src/worker/auth";
-import type { LedgerSummary } from "../../src/shared/types";
+import type { Connection, LedgerSummary } from "../../src/shared/types";
 
 const BASE = "https://tally.test";
 const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
@@ -463,6 +463,8 @@ describe("access token scope", () => {
       ["POST", "/api/auth/signout"],
       ["GET", `/api/ledgers/${ledger}/expenses`],
       ["DELETE", `/api/ledgers/${ledger}`],
+      ["GET", "/api/connections"],
+      ["DELETE", "/api/connections/x"],
     ];
     for (const [method, path] of refused) {
       expect(() => actingAs(new Request(BASE + path, { method }), ALEX), `${method} ${path}`).toThrow();
@@ -713,5 +715,73 @@ describe("MCP tools", () => {
     const t = await connect(ALEX);
     const out = await text(t.access_token, "get_ledger");
     expect(out).toContain(`- Oat milk ×2 $5.98 → ${JORDAN}`);
+  });
+});
+
+describe("connected apps (Use with Claude)", () => {
+  async function list(email: string): Promise<Connection[]> {
+    const res = await authedFetch("/api/connections", email);
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { connections: Connection[] }).connections;
+  }
+
+  it("lists a person's own connections, once each, however often they refresh", async () => {
+    const t = await connect(ALEX);
+    await connect(JORDAN);
+    const r = await token({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.clientId });
+    expect(r.status).toBe(200);
+    const mine = await list(ALEX);
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({ name: "Claude", host: "claude.ai" });
+    expect(typeof mine[0]!.connected_at).toBe("number");
+    expect((await list(JORDAN)).map((c) => c.id)).not.toContain(mine[0]!.id);
+  });
+
+  it("needs a session (an MCP token doesn't open it)", async () => {
+    const t = await connect(ALEX);
+    const res = await SELF.fetch(`${BASE}/api/connections`, { headers: { Authorization: `Bearer ${t.access_token}` } });
+    expect(res.status).toBe(401);
+  });
+
+  it("disconnects: every token from that approval stops working", async () => {
+    const t = await connect(ALEX);
+    const [conn] = await list(ALEX);
+
+    // Someone else can't, and learns nothing.
+    const foreign = await authedFetch(`/api/connections/${conn!.id}`, JORDAN, { method: "DELETE" });
+    expect(foreign.status).toBe(404);
+    expect((await rpc(t.access_token, "ping")).status).toBe(200);
+
+    const res = await authedFetch(`/api/connections/${conn!.id}`, ALEX, { method: "DELETE" });
+    expect(res.status).toBe(204);
+    expect((await rpc(t.access_token, "ping")).status).toBe(401);
+    const refresh = await token({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.clientId });
+    expect(refresh.status).toBe(400);
+    expect(await list(ALEX)).toEqual([]);
+  });
+
+  it("drops a connection revoked from the client side", async () => {
+    const t = await connect(ALEX);
+    await SELF.fetch(`${BASE}/oauth/revoke`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token: t.refresh_token }),
+    });
+    expect(await list(ALEX)).toEqual([]);
+  });
+
+  it("drops a connection whose refresh token ran out", async () => {
+    await connect(ALEX);
+    await env.DB.prepare("UPDATE oauth_tokens SET expires_at = ?1").bind(Date.now() - 1).run();
+    expect(await list(ALEX)).toEqual([]);
+  });
+
+  it("records when a connection was last used, at most hourly", async () => {
+    const t = await connect(ALEX);
+    const longAgo = Date.now() - 3 * 60 * 60 * 1000;
+    await env.DB.prepare("UPDATE oauth_grants SET last_used_at = ?1").bind(longAgo).run();
+    await rpc(t.access_token, "ping");
+    const [conn] = await list(ALEX);
+    expect(conn!.last_used_at).toBeGreaterThan(longAgo);
   });
 });

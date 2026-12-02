@@ -25,6 +25,18 @@ CREATE TABLE oauth_codes (
   expires_at     INTEGER NOT NULL
 );
 
+-- One row per approval: what "Connected apps" in the app lists, and what
+-- Disconnect deletes (with every token minted under it). A token only works
+-- while its grant row exists. last_used_at is touched at most hourly.
+CREATE TABLE oauth_grants (
+  id           TEXT PRIMARY KEY,
+  client_id    TEXT NOT NULL,
+  email        TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL
+);
+CREATE INDEX idx_oauth_grants_email ON oauth_grants(email);
+
 -- Access and refresh tokens. A grant is one approval; every token minted
 -- from it (and from its refreshes) shares grant_id, so replaying a used
 -- refresh token revokes the whole grant.

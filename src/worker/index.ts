@@ -8,6 +8,7 @@ import { registerPrefs } from "./prefs";
 import { isAdmin, registerAdmin } from "./admin";
 import { registerOAuth } from "./oauth";
 import { registerMcp } from "./mcp";
+import { registerConnections } from "./connections";
 
 const app = new Hono<AppContext>();
 
@@ -34,6 +35,7 @@ registerMutations(app);
 registerReceipts(app);
 registerPrefs(app);
 registerAdmin(app);
+registerConnections(app);
 
 app.get("/api/me", async (c) => {
   const email = c.get("email");

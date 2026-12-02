@@ -114,6 +114,11 @@ me?", "add $42.50 at Trader Joe's, I paid, split evenly", "we settled up".
 
   then run `/mcp` inside Claude Code and pick tally to sign in.
 
+In the app, **Use with Claude** (under your name, in the account area of
+"Your ledgers" or the desktop rail) opens a modal with the URL and the
+Claude Code command to copy, and the apps you've connected, each with a
+Disconnect (`GET`/`DELETE /api/connections`, session only).
+
 Either way the browser opens Tally: sign in with the usual email code, and
 press Allow on the consent page. Who can connect follows the sign-in rules
 above (invite-only unless sign-up is open).
@@ -147,7 +152,9 @@ Claude can still read a receipt itself and post it with an exact split.
   (public clients, https or loopback redirect URIs, 50/hour), PKCE S256
   required, 2-minute single-use codes, 1-hour access tokens, 90-day
   refresh tokens rotated on every use (replaying an old one revokes the
-  whole grant), and `/oauth/revoke`. Codes and tokens are stored as
+  whole grant), and `/oauth/revoke`. Each approval is a row in
+  `oauth_grants`; a token only works while its grant exists, which is what
+  Disconnect deletes. Codes and tokens are stored as
   sha256, like sessions (`migrations/0006_oauth.sql`).
 - The consent page needs a session; without one it sends the visitor to
   `/login?next=…`, and the client returns there after sign-in (only

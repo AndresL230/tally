@@ -65,8 +65,28 @@ export const sameOriginOnly: MiddlewareHandler<AppContext> = async (c, next) => 
 // send — no header, no cookie — puts a request in here.
 const delegated = new WeakMap<Request, string>();
 
-/** Mark an in-process request as acting for `email`. */
+// Everything an MCP connection may do: read ledgers and add entries. The
+// tools only ever build these requests, and this list makes that a rule
+// rather than a habit — voids, edits, receipts, new ledgers (which email a
+// stranger), profile, sign-out and the owner's admin routes stay app-only.
+const DELEGATED_ROUTES: { method: string; path: RegExp }[] = [
+  { method: "GET", path: /^\/api\/ledgers$/ },
+  { method: "GET", path: /^\/api\/ledgers\/[^/]+$/ },
+  { method: "POST", path: /^\/api\/ledgers\/[^/]+\/expenses$/ },
+  { method: "POST", path: /^\/api\/ledgers\/[^/]+\/settlements$/ },
+];
+
+export function delegatedRouteAllowed(method: string, path: string): boolean {
+  return DELEGATED_ROUTES.some((r) => r.method === method && r.path.test(path));
+}
+
+/** Mark an in-process request as acting for `email`. Refuses anything off
+ *  the list up front — a route registered ahead of requireUser (the auth
+ *  routes) would never see the check below. */
 export function actingAs(request: Request, email: string): Request {
+  if (!delegatedRouteAllowed(request.method, new URL(request.url).pathname)) {
+    throw new Error(`MCP may not call ${request.method} ${new URL(request.url).pathname}`);
+  }
   delegated.set(request, email);
   return request;
 }
@@ -75,6 +95,7 @@ export function actingAs(request: Request, email: string): Request {
 export const requireUser: MiddlewareHandler<AppContext> = async (c, next) => {
   const onBehalfOf = delegated.get(c.req.raw);
   if (onBehalfOf) {
+    if (!delegatedRouteAllowed(c.req.method, c.req.path)) return c.json({ error: "forbidden" }, 403);
     c.set("email", onBehalfOf);
     await next();
     return;

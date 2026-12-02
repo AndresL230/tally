@@ -9,6 +9,7 @@ import { authedFetch, sessionCookieFor } from "../helpers/auth";
 import { ALEX, JORDAN, OUTSIDER, SAM, insertExpense, insertLedger } from "../helpers/fixtures";
 import { installMailPatch, outbox, removeMailPatch } from "../helpers/mail";
 import { REGISTRATIONS_PER_HOUR } from "../../src/worker/oauth";
+import { actingAs } from "../../src/worker/auth";
 import type { LedgerSummary } from "../../src/shared/types";
 
 const BASE = "https://tally.test";
@@ -247,6 +248,8 @@ describe("authorization", () => {
     expect(html).toContain("Connect Claude to your ledgers?");
     expect(html).toContain(ALEX);
     expect(html).toContain("claude.ai");
+    expect(html).toContain("add expenses and settle-ups");
+    expect(html).toContain("can't change, void or delete entries, or start new ledgers");
   });
 
   it("escapes the client's self-chosen name", async () => {
@@ -434,6 +437,38 @@ describe("token endpoint", () => {
 });
 
 describe("access token scope", () => {
+  it("lets in-process MCP calls reach only the read and add-entry routes", async () => {
+    const ledger = await insertLedger(ALEX, JORDAN);
+    const allowed: [string, string][] = [
+      ["GET", "/api/ledgers"],
+      ["GET", `/api/ledgers/${ledger}`],
+      ["POST", `/api/ledgers/${ledger}/expenses`],
+      ["POST", `/api/ledgers/${ledger}/settlements`],
+    ];
+    for (const [method, path] of allowed) {
+      expect(() => actingAs(new Request(BASE + path, { method }), ALEX), `${method} ${path}`).not.toThrow();
+    }
+    const refused: [string, string][] = [
+      ["POST", "/api/ledgers"],
+      ["POST", `/api/ledgers/${ledger}/expenses/x/void`],
+      ["POST", `/api/ledgers/${ledger}/expenses/x/payer`],
+      ["POST", `/api/ledgers/${ledger}/expenses/x/date`],
+      ["POST", `/api/ledgers/${ledger}/receipts`],
+      ["POST", "/api/receipts/x/extract"],
+      ["GET", "/api/me"],
+      ["PUT", "/api/me"],
+      ["GET", "/api/admin"],
+      ["PUT", "/api/admin/signup-mode"],
+      ["POST", "/api/auth/code"],
+      ["POST", "/api/auth/signout"],
+      ["GET", `/api/ledgers/${ledger}/expenses`],
+      ["DELETE", `/api/ledgers/${ledger}`],
+    ];
+    for (const [method, path] of refused) {
+      expect(() => actingAs(new Request(BASE + path, { method }), ALEX), `${method} ${path}`).toThrow();
+    }
+  });
+
   it("does not open the app's /api routes", async () => {
     const t = await connect(ALEX);
     const res = await SELF.fetch(`${BASE}/api/ledgers`, { headers: { Authorization: `Bearer ${t.access_token}` } });
@@ -495,10 +530,6 @@ describe("MCP protocol", () => {
       "get_ledger",
       "add_expense",
       "settle_up",
-      "void_entry",
-      "restore_entry",
-      "update_entry",
-      "create_ledger",
     ]);
     for (const tool of body.result.tools) expect(tool.inputSchema.type).toBe("object");
   });
@@ -644,46 +675,25 @@ describe("MCP tools", () => {
     expect(await balanceFor(ALEX, ledger)).toBe(-500);
   });
 
-  it("voids and restores an expense through the append-only chain", async () => {
+  it("has no tools beyond reading ledgers and adding entries", async () => {
     const ledger = await insertLedger(ALEX, JORDAN);
-    const exp = await insertExpense({ ledger_id: ledger, occurred_on: "2026-11-01", merchant: "Taxi", total_cents: 2000, payer: ALEX, other_share_cents: 1000 });
+    const exp = await insertExpense({ ledger_id: ledger, occurred_on: "2026-11-01", total_cents: 2000, payer: ALEX, other_share_cents: 1000 });
     const t = await connect(ALEX);
-
-    expect(await text(t.access_token, "void_entry", { entry_id: exp })).toContain('Voided "Taxi"');
-    expect(await balanceFor(ALEX, ledger)).toBe(0);
-    expect(await text(t.access_token, "void_entry", { entry_id: exp })).toContain("already voided");
-
-    const listing = await text(t.access_token, "get_ledger");
-    expect(listing).toContain("VOIDED");
-
-    expect(await text(t.access_token, "restore_entry", { entry_id: exp })).toContain('Restored "Taxi"');
-    expect(await balanceFor(ALEX, ledger)).toBe(1000);
-    // And again: the chain grows from its tip.
-    await text(t.access_token, "void_entry", { entry_id: exp });
-    expect(await balanceFor(ALEX, ledger)).toBe(0);
+    const attempts: [string, Record<string, unknown>][] = [
+      ["void_entry", { entry_id: exp }],
+      ["update_entry", { entry_id: exp, paid_by: "friend" }],
+      ["create_ledger", { friend_email: "new.person@example.com" }],
+    ];
+    for (const [name, args] of attempts) {
+      const res = await rpc(t.access_token, "tools/call", { name, arguments: args });
+      const body = (await res.json()) as { error?: { code: number } };
+      expect(body.error?.code, name).toBe(-32602);
+    }
     const rows = await env.DB.prepare("SELECT COUNT(*) AS n FROM expenses").first<{ n: number }>();
-    expect(rows!.n).toBe(4);
-  });
-
-  it("changes who paid and the date in place", async () => {
-    const ledger = await insertLedger(ALEX, JORDAN);
-    const exp = await insertExpense({ ledger_id: ledger, occurred_on: "2026-11-01", merchant: "Gas", total_cents: 5000, payer: ALEX, other_share_cents: 2000 });
-    const t = await connect(ALEX);
-    const out = await text(t.access_token, "update_entry", { entry_id: exp, paid_by: "friend", date: "2026-10-30" });
-    expect(out).toContain(`paid by ${JORDAN} on 2026-10-30`);
-    // Friend paid; Alex owes the remainder (5000 - 2000).
-    expect(await balanceFor(ALEX, ledger)).toBe(-3000);
-    const row = await env.DB.prepare("SELECT occurred_on, amended_by FROM expenses WHERE id = ?1").bind(exp).first();
-    expect(row).toMatchObject({ occurred_on: "2026-10-30", amended_by: ALEX });
-  });
-
-  it("starts a ledger and invites a newcomer by email", async () => {
-    const t = await connect(ALEX);
-    const out = await text(t.access_token, "create_ledger", { friend_email: "New.Person@Example.com" });
-    expect(out).toContain("Started a ledger");
-    expect(outbox.flatMap((m) => m.to)).toEqual(["new.person@example.com"]);
-    const again = await text(t.access_token, "create_ledger", { friend_email: "new.person@example.com" });
-    expect(again).toContain("already have a ledger");
+    expect(rows!.n).toBe(1);
+    const ledgers = await env.DB.prepare("SELECT COUNT(*) AS n FROM ledgers").first<{ n: number }>();
+    expect(ledgers!.n).toBe(1);
+    expect(outbox).toEqual([]);
   });
 
   it("shows itemized receipts' items in get_ledger", async () => {

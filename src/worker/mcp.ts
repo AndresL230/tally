@@ -18,8 +18,7 @@ import { bearerToken, emailForAccessToken, resourceMetadataUrl } from "./oauth";
 import { expenseEffect, viewerDelta } from "../shared/ledger";
 import { percentShare } from "../shared/money";
 import { moneyAbs } from "../shared/format";
-import { chainTip, isVoided, voidChain } from "../shared/voids";
-import { looksLikeEmail } from "../shared/prefs";
+import { isVoided, voidChain } from "../shared/voids";
 import { isValidDate } from "./validate";
 
 export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -29,8 +28,8 @@ const INSTRUCTIONS = `Tally is a shared expense ledger between exactly two peopl
 - All money is integer cents: $12.34 is 1234. Never pass dollars.
 - Balances are from the signed-in person's side: "Sam owes you $12" or "you owe Sam $12".
 - An expense records who paid and how much of it the OTHER person is responsible for; the balance moves by that amount.
-- The ledger is append-only. Mistakes are fixed by voiding (void_entry / restore_entry), or by update_entry for the payer or date.
-- Every write is visible to the friend too. Confirm amounts, who paid and the split with the person before adding entries.`;
+- This connection can only read ledgers and add entries (expenses and settle-ups). It can't edit, void or delete entries, or start ledgers: those happen in the Tally app.
+- The ledger is append-only and every entry is visible to the friend too, so confirm the amount, who paid, the split and the date with the person before adding one. Check get_ledger first if it might already be there.`;
 
 // ---- JSON-RPC ---------------------------------------------------------------
 
@@ -201,17 +200,16 @@ function describeEntry(detail: LedgerDetail, e: ApiEntry, viewer: string, friend
   const voids = voidChain(detail.entries);
   if (e.settlement) {
     const s = e.settlement;
-    return `${e.occurred_on} · Settle-up: ${nameOf(detail, s.from_email, viewer)} paid ${nameOf(detail, s.to_email, viewer)} ${moneyAbs(s.amount_cents)} · ${effect} · id ${e.id}`;
+    return `${e.occurred_on} · Settle-up: ${nameOf(detail, s.from_email, viewer)} paid ${nameOf(detail, s.to_email, viewer)} ${moneyAbs(s.amount_cents)} · ${effect}`;
   }
   const x = e.expense!;
   if (x.reverses_id) {
     const what = x.note === "Unvoid" ? "Restored" : "Voided";
-    return `${e.occurred_on} · ${what}: ${x.merchant} · ${effect} · id ${e.id}`;
+    return `${e.occurred_on} · ${what}: ${x.merchant} · ${effect}`;
   }
   const parts = [
     `${e.occurred_on} · ${x.merchant} · ${moneyAbs(x.total_cents)} paid by ${nameOf(detail, x.payer, viewer)}`,
     effect,
-    `id ${e.id}`,
   ];
   if (isVoided(e.id, voids)) parts.push("VOIDED");
   if (x.amended_at) parts.push(`edited by ${nameOf(detail, x.amended_by, viewer)}`);
@@ -231,27 +229,6 @@ function describeEntry(detail: LedgerDetail, e: ApiEntry, viewer: string, friend
     }
   }
   return line;
-}
-
-/** The original expense an entry id belongs to (a void row maps back to
- *  the entry it voided), or a ToolError. */
-function originalExpense(detail: LedgerDetail, entryId: string): ApiEntry {
-  const byId = new Map(detail.entries.map((e) => [e.id, e]));
-  let entry = byId.get(entryId);
-  if (!entry) throw new ToolError(`No entry ${entryId} in this ledger. Use get_ledger to see entry ids.`);
-  if (entry.settlement) {
-    throw new ToolError(
-      "Settle-ups can't be voided or edited. To undo one, record a settle-up of the same amount in the other direction.",
-    );
-  }
-  const seen = new Set<string>();
-  while (entry.expense?.reverses_id && !seen.has(entry.id)) {
-    seen.add(entry.id);
-    const prev = byId.get(entry.expense.reverses_id);
-    if (!prev) break;
-    entry = prev;
-  }
-  return entry;
 }
 
 // ---- Tools --------------------------------------------------------------------
@@ -301,7 +278,7 @@ const TOOLS: Tool[] = [
     name: "get_ledger",
     title: "Show a ledger",
     description:
-      "Show one ledger: the balance and its entries, newest first. Each entry shows its effect on the balance from the signed-in person's side, and its id (needed by void_entry, restore_entry and update_entry). Itemized receipt entries list their items.",
+      "Show one ledger: the balance and its entries, newest first. Each entry shows its effect on the balance from the signed-in person's side. Itemized receipt entries list their items. Use it to check an entry isn't already there before adding it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -395,7 +372,7 @@ const TOOLS: Tool[] = [
       const date = optionalDate(args, "date") ?? todayUtc();
       const note = optionalString(args, "note");
       const payer = paidBy === "me" ? ctx.email : summary.friend_email;
-      const { data } = await ctx.call<{ entry: ApiEntry }>("POST", `/api/ledgers/${summary.id}/expenses`, {
+      await ctx.call("POST", `/api/ledgers/${summary.id}/expenses`, {
         id: crypto.randomUUID(),
         occurred_on: date,
         merchant,
@@ -415,7 +392,7 @@ const TOOLS: Tool[] = [
             : `You owe ${friend} ${moneyAbs(effect.cents)} for it.`;
       const after = (await listLedgers(ctx)).find((l) => l.id === summary.id);
       const now = after ? viewerDelta(after.balance_cents, ctx.email, after) : 0;
-      return `Added "${merchant}", ${moneyAbs(total)} paid by ${paidBy === "me" ? "you" : friend} on ${date}. ${effectText} Balance now: ${balancePhrase(now, friend)}. Entry id ${data.entry.id}.`;
+      return `Added "${merchant}", ${moneyAbs(total)} paid by ${paidBy === "me" ? "you" : friend} on ${date}. ${effectText} Balance now: ${balancePhrase(now, friend)}.`;
     },
   },
   {
@@ -457,7 +434,7 @@ const TOOLS: Tool[] = [
       const from = paidBy === "me" ? ctx.email : summary.friend_email;
       const to = paidBy === "me" ? summary.friend_email : ctx.email;
       const date = optionalDate(args, "date") ?? todayUtc();
-      const { data } = await ctx.call<{ entry: ApiEntry }>("POST", `/api/ledgers/${summary.id}/settlements`, {
+      await ctx.call("POST", `/api/ledgers/${summary.id}/settlements`, {
         id: crypto.randomUUID(),
         occurred_on: date,
         from_email: from,
@@ -466,139 +443,10 @@ const TOOLS: Tool[] = [
       });
       const after = (await listLedgers(ctx)).find((l) => l.id === summary.id);
       const now = after ? viewerDelta(after.balance_cents, ctx.email, after) : bal;
-      return `Recorded: ${paidBy === "me" ? `you paid ${friend}` : `${friend} paid you`} ${moneyAbs(amount)} on ${date}. Balance now: ${balancePhrase(now, friend)}. Entry id ${data.entry.id}.`;
-    },
-  },
-  {
-    name: "void_entry",
-    title: "Void an expense",
-    description:
-      "Void an expense so it no longer counts toward the balance. The ledger is append-only, so this adds a reversing entry; restore_entry puts it back. Settle-ups can't be voided.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        ledger: LEDGER_PARAM,
-        entry_id: { type: "string", description: "The expense's id, from get_ledger." },
-      },
-      required: ["entry_id"],
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-    async run(args, ctx) {
-      return await toggleVoid(args, ctx, "void");
-    },
-  },
-  {
-    name: "restore_entry",
-    title: "Restore a voided expense",
-    description: "Undo a void: the expense counts toward the balance again.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        ledger: LEDGER_PARAM,
-        entry_id: { type: "string", description: "The voided expense's id, from get_ledger." },
-      },
-      required: ["entry_id"],
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    async run(args, ctx) {
-      return await toggleVoid(args, ctx, "restore");
-    },
-  },
-  {
-    name: "update_entry",
-    title: "Change who paid or the date",
-    description:
-      "Correct an expense in place: who paid it, or the date it happened. These are the only edits; for anything else, void it and add it again.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        ledger: LEDGER_PARAM,
-        entry_id: { type: "string", description: "The expense's id, from get_ledger." },
-        paid_by: { type: "string", enum: ["me", "friend"], description: "Who actually paid." },
-        date: { ...DATE_PARAM, description: "The date it actually happened, YYYY-MM-DD." },
-      },
-      required: ["entry_id"],
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    async run(args, ctx) {
-      const summary = await resolveLedger(ctx, args);
-      const entryId = requiredString(args, "entry_id");
-      const paidBy = whoArg(args, "paid_by");
-      const date = optionalDate(args, "date");
-      if (!paidBy && !date) throw new ToolError("Give paid_by, date, or both.");
-      const detail = await ledgerDetail(ctx, summary.id);
-      const entry = detail.entries.find((e) => e.id === entryId);
-      if (!entry) throw new ToolError(`No entry ${entryId} in this ledger. Use get_ledger to see entry ids.`);
-      if (entry.settlement) throw new ToolError("Settle-ups can't be edited.");
-      const base = `/api/ledgers/${summary.id}/expenses/${encodeURIComponent(entryId)}`;
-      let latest = entry;
-      if (paidBy) {
-        const payer = paidBy === "me" ? ctx.email : summary.friend_email;
-        latest = (await ctx.call<{ entry: ApiEntry }>("POST", `${base}/payer`, { payer })).data.entry;
-      }
-      if (date) {
-        latest = (await ctx.call<{ entry: ApiEntry }>("POST", `${base}/date`, { occurred_on: date })).data.entry;
-      }
-      const friend = friendLabel(summary);
-      const after = (await listLedgers(ctx)).find((l) => l.id === summary.id);
-      const now = after ? viewerDelta(after.balance_cents, ctx.email, after) : 0;
-      const x = latest.expense!;
-      return `Updated "${x.merchant}": paid by ${x.payer === ctx.email ? "you" : friend} on ${latest.occurred_on}. Balance now: ${balancePhrase(now, friend)}.`;
-    },
-  },
-  {
-    name: "create_ledger",
-    title: "Start a ledger",
-    description:
-      "Start a ledger with someone by email. If they've never used Tally, they're emailed an invitation. If a ledger with them already exists, that one is returned.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        friend_email: { type: "string", description: "The other person's email address." },
-      },
-      required: ["friend_email"],
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    async run(args, ctx) {
-      const friendEmail = requiredString(args, "friend_email").toLowerCase();
-      if (!looksLikeEmail(friendEmail)) throw new ToolError("friend_email must be an email address");
-      const { status, data } = await ctx.call<{ ledger: LedgerSummary }>("POST", "/api/ledgers", {
-        id: crypto.randomUUID(),
-        friend_email: friendEmail,
-      });
-      const l = data.ledger;
-      return status === 201
-        ? `Started a ledger with ${friendLabel(l)} (id ${l.id}). If they're new to Tally, they've been emailed an invite.`
-        : `You already have a ledger with ${friendLabel(l)} (id ${l.id}): ${balancePhrase(viewerDelta(l.balance_cents, ctx.email, l), friendLabel(l))}.`;
+      return `Recorded: ${paidBy === "me" ? `you paid ${friend}` : `${friend} paid you`} ${moneyAbs(amount)} on ${date}. Balance now: ${balancePhrase(now, friend)}.`;
     },
   },
 ];
-
-async function toggleVoid(args: Record<string, unknown>, ctx: ToolContext, want: "void" | "restore"): Promise<string> {
-  const summary = await resolveLedger(ctx, args);
-  const entryId = requiredString(args, "entry_id");
-  const detail = await ledgerDetail(ctx, summary.id);
-  const original = originalExpense(detail, entryId);
-  const chain = voidChain(detail.entries);
-  const voided = isVoided(original.id, chain);
-  const name = original.expense!.merchant;
-  if (want === "void" && voided) return `"${name}" is already voided.`;
-  if (want === "restore" && !voided) return `"${name}" isn't voided; nothing to restore.`;
-  // Append-only: the new reversal targets the chain's tip (see shared/voids).
-  const tip = chainTip(original.id, chain);
-  await ctx.call("POST", `/api/ledgers/${summary.id}/expenses/${encodeURIComponent(tip)}/void`, {
-    id: crypto.randomUUID(),
-    occurred_on: todayUtc(),
-  });
-  const friend = friendLabel(summary);
-  const after = (await listLedgers(ctx)).find((l) => l.id === summary.id);
-  const now = after ? viewerDelta(after.balance_cents, ctx.email, after) : 0;
-  return `${want === "void" ? "Voided" : "Restored"} "${name}" (${original.occurred_on}). Balance now: ${balancePhrase(now, friend)}.`;
-}
 
 // ---- Dispatch -------------------------------------------------------------------
 

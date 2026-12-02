@@ -350,9 +350,9 @@ function consentPage(c: Context<AppContext>, req: AuthRequest, email: string, pa
 <p>It will act as <strong>${esc(email)}</strong> and be able to:</p>
 <ul>
   <li>see your ledgers, balances and entries</li>
-  <li>add expenses and settle-ups, change who paid or the date, and void entries</li>
-  <li>start a ledger with someone new (which emails them an invite)</li>
+  <li>add expenses and settle-ups to them</li>
 </ul>
+<p>It can't change, void or delete entries, or start new ledgers.</p>
 <p>You'll be sent back to <span class="mono">${esc(dest.host)}</span>.</p>
 <form method="post" action="/oauth/authorize">
   ${hidden}

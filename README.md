@@ -118,12 +118,21 @@ Either way the browser opens Tally: sign in with the usual email code, and
 press Allow on the consent page. Who can connect follows the sign-in rules
 above (invite-only unless sign-up is open).
 
-**Tools**: `list_ledgers`, `get_ledger`, `add_expense` (even / percent /
-exact-amount split), `settle_up` (defaults to the whole balance),
-`void_entry` / `restore_entry`, `update_entry` (who paid, date), and
-`create_ledger` (emails the friend an invite). Receipt scanning stays in
-the app; Claude can read a receipt itself and post the result with an
-exact-amount split.
+**What it can do** — read ledgers and add entries, nothing else:
+
+- `list_ledgers`, `get_ledger`: who each ledger is with, the balance, and
+  the entries (itemized receipts list their items).
+- `add_expense`: description, total, who paid, the split (even, the other
+  person's percent, or their exact share), date and note — the same fields
+  as the app's manual entry.
+- `settle_up`: amount (defaults to the whole balance), who paid, date.
+
+Editing or voiding entries, starting ledgers (which emails a stranger),
+receipt uploads, profile and owner settings stay in the app. That's
+enforced, not just left out of the tool list: in-process MCP requests may
+reach only `GET /api/ledgers`, `GET /api/ledgers/:id`, and `POST` to a
+ledger's `expenses` and `settlements` (`DELEGATED_ROUTES` in `auth.ts`).
+Claude can still read a receipt itself and post it with an exact split.
 
 **How it's built**:
 

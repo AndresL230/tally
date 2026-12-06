@@ -161,8 +161,14 @@ Claude can still read a receipt itself and post it with an exact split.
   `/oauth/authorize` is honoured as a `next`).
 - Bearer tokens open `/mcp` only, not `/api/*`. Closing sign-up revokes
   strangers' tokens along with their sessions.
-- Deploying it the first time needs the new tables: `npm run migrate:remote`
-  (applies `0006_oauth.sql`) before `npm run deploy`.
+- The OAuth tables (`0006_oauth.sql`) have to exist in the remote D1
+  before the deployed code can use them. `npm run deploy` applies pending
+  remote migrations first, so that is handled; a bare `wrangler deploy`
+  is not. Without the tables the failure is quiet: discovery and the
+  `/mcp` 401 still answer normally, since neither reads D1, while client
+  registration, `/oauth/token` and any authenticated `/mcp` call return
+  500. A connector reports that as "Couldn't register with the sign-in
+  service"; `wrangler tail` shows the real `no such table` error.
 
 ## PWA
 
